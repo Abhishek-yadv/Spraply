@@ -49,7 +49,7 @@ export interface SearchRequest {
   query: string;
   search_options: SearchOptions;
   result_limit?: number;
-  duration?: string;
+  duration?: number | null;
   status?: SearchStatus;
   result?: string | SearchResult[];
   created_at?: string;

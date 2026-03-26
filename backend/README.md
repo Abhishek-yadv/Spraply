@@ -24,12 +24,14 @@ Set environment variables (or create `.env` in this directory):
 
 ```bash
 DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/Spraply
-SECRET_KEY=change-me
+SECRET_KEY=replace-with-a-long-random-secret
 IS_ENTERPRISE_MODE_ACTIVE=false
 IS_LOGIN_ACTIVE=true
 IS_SIGNUP_ACTIVE=true
 AUTO_CREATE_TABLES=false
 ```
+
+If `SECRET_KEY` is omitted, the app generates a temporary one and logs a warning. That is fine for local bootstrapping, but tokens will be invalidated after restart.
 
 ## Run locally
 

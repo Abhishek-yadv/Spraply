@@ -1,0 +1,25 @@
+2026-03-27 01:13:34.505 IST [22260] LOG:  starting PostgreSQL 18.3 on x86_64-windows, compiled by msvc-19.44.35222, 64-bit
+2026-03-27 01:13:34.516 IST [22260] LOG:  listening on IPv6 address "::1", port 55432
+2026-03-27 01:13:34.516 IST [22260] LOG:  listening on IPv4 address "127.0.0.1", port 55432
+2026-03-27 01:13:34.692 IST [23840] LOG:  database system was shut down at 2026-03-27 01:13:28 IST
+2026-03-27 01:13:34.700 IST [22260] LOG:  database system is ready to accept connections
+2026-03-27 01:18:34.696 IST [11700] LOG:  checkpoint starting: time
+2026-03-27 01:18:59.564 IST [11700] LOG:  checkpoint complete: wrote 231 buffers (1.4%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=24.655 s, sync=0.199 s, total=24.869 s; sync files=133, longest=0.005 s, average=0.002 s; distance=1386 kB, estimate=1386 kB; lsn=0/194BC08, redo lsn=0/194BB78
+2026-03-27 01:23:34.581 IST [11700] LOG:  checkpoint starting: time
+2026-03-27 01:23:36.363 IST [11700] LOG:  checkpoint complete: wrote 16 buffers (0.1%), wrote 1 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=1.717 s, sync=0.038 s, total=1.782 s; sync files=17, longest=0.009 s, average=0.003 s; distance=11 kB, estimate=1248 kB; lsn=0/194EB00, redo lsn=0/194EA70
+2026-03-27 01:36:43.807 IST [28724] ERROR:  relation "user" does not exist at character 19
+2026-03-27 01:36:43.807 IST [28724] STATEMENT:  select email from "user"
+2026-03-27 01:38:34.396 IST [11700] LOG:  checkpoint starting: time
+2026-03-27 01:38:34.751 IST [11700] LOG:  checkpoint complete: wrote 3 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.319 s, sync=0.012 s, total=0.356 s; sync files=2, longest=0.007 s, average=0.006 s; distance=20 kB, estimate=1125 kB; lsn=0/1953C18, redo lsn=0/1953BC0
+2026-03-27 01:41:03.064 IST [28892] LOG:  could not receive data from client: An existing connection was forcibly closed by the remote host.
+	
+2026-03-27 01:41:03.064 IST [22896] LOG:  could not receive data from client: An existing connection was forcibly closed by the remote host.
+	
+2026-03-27 01:41:03.064 IST [6836] LOG:  could not receive data from client: An existing connection was forcibly closed by the remote host.
+	
+2026-03-27 01:41:03.064 IST [20124] LOG:  could not receive data from client: An existing connection was forcibly closed by the remote host.
+	
+2026-03-27 01:41:03.064 IST [28272] LOG:  could not receive data from client: An existing connection was forcibly closed by the remote host.
+	
+2026-03-27 01:43:34.756 IST [11700] LOG:  checkpoint starting: time
+2026-03-27 01:43:36.651 IST [11700] LOG:  checkpoint complete: wrote 17 buffers (0.1%), wrote 1 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=1.828 s, sync=0.048 s, total=1.895 s; sync files=18, longest=0.005 s, average=0.003 s; distance=16 kB, estimate=1014 kB; lsn=0/1957E60, redo lsn=0/1957E08

@@ -11,12 +11,12 @@ export function capFirst(str: string): string {
 }
 
 /**
- * Formats a duration string or calculates duration from a start time
- * @param duration Duration string in format "HH:MM:SS.MS" or null
+ * Formats a duration value or calculates duration from a start time
+ * @param duration Duration in seconds, legacy string format, or null
  * @param startTime Optional start time for calculating ongoing duration
  * @returns Formatted duration string
  */
-export function formatDuration(duration: string | null, startTime?: string): string {
+export function formatDuration(duration: number | string | null | undefined, startTime?: string): string {
   let hours = '00';
   let minutes = '00';
   let seconds = '00';
@@ -36,8 +36,16 @@ export function formatDuration(duration: string | null, startTime?: string): str
     if (!duration) {
       return 'N/A';
     }
-    [hours, minutes, milliseconds] = duration.split(':');
-    [seconds, milliseconds] = milliseconds.split('.');
+    if (typeof duration === 'number') {
+      const totalSeconds = Math.max(0, duration);
+      const totalMinutes = Math.floor(totalSeconds / 60);
+      hours = String(Math.floor(totalMinutes / 60));
+      minutes = String(totalMinutes % 60);
+      seconds = String(totalSeconds % 60);
+    } else {
+      [hours, minutes, milliseconds] = duration.split(':');
+      [seconds, milliseconds] = milliseconds.split('.');
+    }
   }
 
   // Format the duration in a human-readable way

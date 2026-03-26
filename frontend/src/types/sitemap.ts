@@ -23,7 +23,7 @@ export interface SitemapRequest {
   url: string;
   status?: SitemapStatus;
   options: SitemapOptions;
-  duration?: string;
+  duration?: number | null;
   result?: string | Array<string>;
   created_at?: string;
   updated_at?: string;

@@ -33,35 +33,25 @@ jobs:
           python-version: '3.13'
           cache: 'pip'
       
-      - name: Install Poetry
+      - name: Install backend dependencies
         run: |
-          pip install poetry==2.0.1
-          poetry --version
-      
-      - name: Configure Poetry
-        run: |
-          poetry config virtualenvs.in-project true
-          poetry config --list
-      
-      - name: Install dependencies
-        working-directory: ./backend
-        run: |
-          poetry install --no-root --sync --no-cache
+          python -m pip install --upgrade pip
+          python -m pip install -e ./backend ruff
         
       - name: Lint backend with Ruff
         id: lint_backend
         continue-on-error: true
         working-directory: ./backend
         run: |
-          # Run ruff check and format (allow to continue even if issues found)
-          poetry run ruff check .
-          poetry run ruff format .
+          ruff check .
+          ruff format --check .
            
       - name: Try auto-fix for local branches and commit
         if: github.event.pull_request.head.repo.full_name == github.repository && steps.lint_backend.outcome != 'success'
         working-directory: ./backend
         run: |
-          poetry run ruff check --fix .
+          ruff check --fix .
+          ruff format .
           git config --global user.name "GitHub Actions Bot"
           git config --global user.email "actions@github.com"
           
@@ -83,15 +73,15 @@ jobs:
         run: |
           echo "Linting issues found in remote branch"
           echo "Please fix the linting issues and push the changes to the source branch with following command:"
-          echo "cd backend && poetry run ruff check --fix . && poetry run ruff format ."
+          echo "cd backend && python -m pip install -e . ruff && ruff check --fix . && ruff format ."
           exit 1
         
       
       - name: Verify all issues are fixed
         working-directory: ./backend
         run: |
-          # Run again without --fix to see if there are any issues that couldn't be fixed
-          poetry run ruff check .
+          ruff check .
+          ruff format --check .
   
   lint-frontend:
     name: Lint Frontend Code

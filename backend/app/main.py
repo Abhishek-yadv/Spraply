@@ -32,6 +32,11 @@ def startup() -> None:
         db.close()
 
 
+@app.get("/api/health/")
+def healthcheck() -> dict[str, str]:
+    return {"status": "ok"}
+
+
 @app.get("/api/schema/team/")
 def team_schema() -> dict:
     base = deepcopy(app.openapi())

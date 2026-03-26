@@ -15,7 +15,7 @@ export interface CrawlRequest {
   updated_at: string;
   sitemap: string | null;
   number_of_documents: number;
-  duration: string | null;
+  duration: number | null;
 }
 
 export interface BatchCrawlOptions extends Omit<CrawlOptions, 'spider_options'> {

@@ -23,6 +23,14 @@ Then commit the normalization (or stash/discard if you're not committing) and re
 
 ## Quick Setup
 
+### Windows PowerShell
+
+```powershell
+.\scripts\setup-dev.ps1
+```
+
+### macOS / Linux / Git Bash
+
 ```bash
 ./scripts/setup-dev.sh
 ```
@@ -36,11 +44,17 @@ cd docker
 docker compose -f docker-compose.local.yml up -d
 ```
 
+Optional extras (Playwright + MCP):
+
+```bash
+docker compose -f docker-compose.local.yml --profile extras up -d
+```
+
 ### 2) Setup FastAPI backend
 
 ```bash
 cd ../backend
-python3 -m pip install -e .
+python -m pip install -e .
 alembic upgrade head
 ```
 

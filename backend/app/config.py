@@ -1,4 +1,11 @@
+import logging
+import secrets
+
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
@@ -7,7 +14,7 @@ class Settings(BaseSettings):
     app_name: str = "spraply API"
     app_description: str = "FastAPI backend for spraply"
     app_version: str = "1.0.0"
-    secret_key: str = "change-me"
+    secret_key: str = Field(default_factory=lambda: secrets.token_urlsafe(64))
     algorithm: str = "HS256"
     access_token_lifetime_minutes: int = 5
     refresh_token_lifetime_days: int = 30
@@ -30,6 +37,16 @@ class Settings(BaseSettings):
     api_version: str = "1.0.0"
     policy_url: str = ""
     terms_url: str = ""
+
+    @model_validator(mode="after")
+    def validate_secret_key(self) -> "Settings":
+        if self.secret_key.strip() in {"", "change-me"}:
+            self.secret_key = secrets.token_urlsafe(64)
+            logger.warning(
+                "SECRET_KEY was missing or insecure; generated a temporary key for this process. "
+                "Configure SECRET_KEY explicitly to keep tokens valid across restarts."
+            )
+        return self
 
 
 settings = Settings()

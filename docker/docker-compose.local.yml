@@ -47,6 +47,7 @@ services:
       - "${MAILPIT_UI_PORT:-8025}:8025"
 
   playwright:
+    profiles: ["extras"]
     image: Spraply/playwright:1.1
     restart: always
     user: root
@@ -58,6 +59,7 @@ services:
       - "${PLAYWRIGHT_PORT:-8800}:${PLAYWRIGHT_PORT:-8800}"
 
   mcp:
+    profiles: ["extras"]
     image: Spraply/mcp:v1.2.0
     restart: always
     command: [ "sse", "--base-url", "${MCP_BACKEND_BASE_URL:-http://host.docker.internal:8000}", '--port', "${MCP_PORT:-8801}", '--endpoint', '/sse' ]

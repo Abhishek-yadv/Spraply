@@ -1,8 +1,9 @@
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -18,6 +19,7 @@ from app.models import (
     Subscription,
     Team,
 )
+from app.processing import schedule_crawl_request, schedule_search_request, schedule_sitemap_request
 
 
 CRAWL_STATUS_NEW = "new"
@@ -98,20 +100,41 @@ class CrawlRequestOut(BaseModel):
     sitemap: str | None
 
 
+class CrawlAttachmentOut(BaseModel):
+    uuid: str
+    attachment: str
+    attachment_type: str
+    filename: str
+
+
 class CrawlResultOut(BaseModel):
     uuid: UUID
+    title: str
     url: str
-    result: dict | None
+    result: dict | str | None
     created_at: datetime
     updated_at: datetime
+    attachments: list[CrawlAttachmentOut]
 
 
 class SearchOptions(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     language: str | None = None
     country: str | None = None
-    time_renge: str = "any"
+    time_range: str = Field(default="any", validation_alias=AliasChoices("time_range", "time_renge"))
     search_type: str = "web"
     depth: str = SEARCH_DEPTH_BASIC
+
+
+class SearchResultOut(BaseModel):
+    id: str
+    title: str
+    url: str
+    snippet: str
+    description: str | None = None
+    date: str | None = None
+    depth: str | None = None
 
 
 class SearchRequestIn(BaseModel):
@@ -127,8 +150,9 @@ class SearchRequestOut(BaseModel):
     result_limit: int
     duration: int | None
     status: str
-    result: dict | None
+    result: list[SearchResultOut] | None
     created_at: datetime
+    number_of_documents: int | None = None
 
 
 class SitemapOptions(BaseModel):
@@ -151,7 +175,7 @@ class SitemapRequestOut(BaseModel):
     status: str
     options: dict
     duration: int | None
-    result: dict | None
+    result: list[str] | None
     created_at: datetime
     updated_at: datetime
 
@@ -212,6 +236,136 @@ def _serialize_crawl_request(item: CrawlRequest, db: Session) -> CrawlRequestOut
         number_of_documents=int(results_count),
         sitemap=item.sitemap_path,
     )
+
+
+def _serialize_search_request(item: SearchRequest) -> SearchRequestOut:
+    search_options = dict(item.search_options or {})
+    if "time_range" not in search_options and "time_renge" in search_options:
+        search_options["time_range"] = search_options.pop("time_renge")
+
+    if isinstance(item.result_json, list):
+        results = item.result_json
+    elif isinstance(item.result_json, dict):
+        results = item.result_json.get("results")
+    else:
+        results = None
+
+    return SearchRequestOut(
+        uuid=item.uuid,
+        query=item.query,
+        search_options=search_options,
+        result_limit=item.result_limit,
+        duration=item.duration_seconds,
+        status=item.status,
+        result=results,
+        created_at=item.created_at,
+        number_of_documents=len(results) if results is not None else None,
+    )
+
+
+def _serialize_sitemap_request(item: SitemapRequest) -> SitemapRequestOut:
+    urls = item.result_json.get("urls") if isinstance(item.result_json, dict) else None
+    return SitemapRequestOut(
+        uuid=item.uuid,
+        url=item.url,
+        status=item.status,
+        options=item.options,
+        duration=item.duration_seconds,
+        result=urls,
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+    )
+
+
+def _serialize_crawl_result(item: CrawlResult) -> CrawlResultOut:
+    payload = item.result_json or {}
+    return CrawlResultOut(
+        uuid=item.uuid,
+        title=payload.get("title") or item.url,
+        url=item.url,
+        result={
+            "markdown": payload.get("content") or "",
+            "links": payload.get("links") or [],
+            "metadata": {"source_url": payload.get("url") or item.url},
+        },
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+        attachments=[],
+    )
+
+
+def _paginate(items: list[dict], page: int, page_size: int) -> dict:
+    total = len(items)
+    start = (page - 1) * page_size
+    end = start + page_size
+    return {
+        "count": total,
+        "next": f"?page={page + 1}&page_size={page_size}" if end < total else None,
+        "previous": f"?page={page - 1}&page_size={page_size}" if page > 1 else None,
+        "results": items[start:end],
+    }
+
+
+def _build_sitemap_graph(urls: list[str], root_url: str) -> dict:
+    graph: dict = {}
+
+    def insert(target_url: str, title: str | None = None) -> None:
+        parsed = urlparse(target_url)
+        host = parsed.netloc or target_url
+        current = graph.setdefault(host, {})
+        current.setdefault("__self__", {"title": host, "url": f"{parsed.scheme}://{parsed.netloc}/" if parsed.netloc else target_url})
+
+        path_segments = [segment for segment in parsed.path.split("/") if segment]
+        for segment in path_segments:
+            current = current.setdefault(segment, {})
+
+        if parsed.query:
+            current.setdefault("__query__", []).append({"title": title or target_url, "url": target_url})
+        else:
+            current["__self__"] = {"title": title or (path_segments[-1] if path_segments else host), "url": target_url}
+
+    if root_url:
+        insert(root_url, root_url)
+    for url in urls:
+        insert(url, url)
+    return graph
+
+
+def _crawl_graph_from_results(item: CrawlRequest, db: Session) -> dict:
+    rows = db.scalars(select(CrawlResult).where(CrawlResult.request_id == item.uuid).order_by(CrawlResult.created_at.asc())).all()
+    urls: list[str] = []
+    for row in rows:
+        result = row.result_json or {}
+        urls.append(result.get("url") or row.url)
+        urls.extend(result.get("links", [])[:50])
+
+    return _build_sitemap_graph(urls, item.urls[0] if item.urls else "")
+
+
+def _crawl_markdown_from_results(item: CrawlRequest, db: Session) -> str:
+    rows = db.scalars(select(CrawlResult).where(CrawlResult.request_id == item.uuid).order_by(CrawlResult.created_at.asc())).all()
+    lines = ["# Sitemap", ""]
+    for row in rows:
+        result = row.result_json or {}
+        lines.append(f"## {result.get('title') or row.url}")
+        lines.append(result.get("url") or row.url)
+        lines.append("")
+        for link in result.get("links", [])[:50]:
+            lines.append(f"- {link}")
+        lines.append("")
+    return "\n".join(lines).strip() + "\n"
+
+
+def _sitemap_graph_from_result(item: SitemapRequest) -> dict:
+    urls = (item.result_json or {}).get("urls", [])
+    return _build_sitemap_graph(urls, item.url)
+
+
+def _sitemap_markdown_from_result(item: SitemapRequest) -> str:
+    urls = (item.result_json or {}).get("urls", [])
+    lines = ["# Sitemap", "", f"Source: {item.url}", ""]
+    lines.extend(f"- {url}" for url in urls)
+    return "\n".join(lines).strip() + "\n"
 
 
 def _get_team_subscription(db: Session, team: Team) -> Subscription | None:
@@ -321,6 +475,7 @@ def plugin_schema(_: Team = Depends(get_current_team)) -> dict:
 @router.post("/crawl-requests/", response_model=CrawlRequestOut, status_code=status.HTTP_201_CREATED)
 def create_crawl_request(
     payload: CrawlRequestIn,
+    background_tasks: BackgroundTasks,
     team: Team = Depends(get_current_team),
     db: Session = Depends(get_db),
 ) -> CrawlRequestOut:
@@ -348,12 +503,14 @@ def create_crawl_request(
     db.add(item)
     db.commit()
     db.refresh(item)
+    background_tasks.add_task(schedule_crawl_request, item.uuid)
     return _serialize_crawl_request(item, db)
 
 
 @router.post("/crawl-requests/batch", response_model=CrawlRequestOut, status_code=status.HTTP_201_CREATED)
 def batch_crawl_requests(
     payload: BatchCrawlRequestIn,
+    background_tasks: BackgroundTasks,
     team: Team = Depends(get_current_team),
     db: Session = Depends(get_db),
 ) -> CrawlRequestOut:
@@ -384,13 +541,27 @@ def batch_crawl_requests(
     db.add(item)
     db.commit()
     db.refresh(item)
+    background_tasks.add_task(schedule_crawl_request, item.uuid)
     return _serialize_crawl_request(item, db)
 
 
-@router.get("/crawl-requests/", response_model=list[CrawlRequestOut])
-def list_crawl_requests(team: Team = Depends(get_current_team), db: Session = Depends(get_db)) -> list[CrawlRequestOut]:
-    rows = db.scalars(select(CrawlRequest).where(CrawlRequest.team_id == team.uuid).order_by(CrawlRequest.created_at.desc())).all()
-    return [_serialize_crawl_request(item, db) for item in rows]
+@router.get("/crawl-requests/")
+def list_crawl_requests(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=10, ge=1, le=100),
+    status: str | None = Query(default=None),
+    status__in: str | None = Query(default=None),
+    team: Team = Depends(get_current_team),
+    db: Session = Depends(get_db),
+) -> dict:
+    query = select(CrawlRequest).where(CrawlRequest.team_id == team.uuid)
+    if status:
+        query = query.where(CrawlRequest.status == status)
+    if status__in:
+        query = query.where(CrawlRequest.status.in_([value for value in status__in.split(",") if value]))
+    rows = db.scalars(query.order_by(CrawlRequest.created_at.desc())).all()
+    serialized = [_serialize_crawl_request(item, db).model_dump(mode="json") for item in rows]
+    return _paginate(serialized, page, page_size)
 
 
 @router.get("/crawl-requests/{crawl_request_uuid}/", response_model=CrawlRequestOut)
@@ -436,35 +607,33 @@ def crawl_status(crawl_request_uuid: UUID, prefetched: bool = False, team: Team 
 @router.get("/crawl-requests/{crawl_request_uuid}/sitemap/graph")
 def crawl_sitemap_graph(crawl_request_uuid: UUID, team: Team = Depends(get_current_team), db: Session = Depends(get_db)) -> dict:
     item = db.scalar(select(CrawlRequest).where(CrawlRequest.uuid == crawl_request_uuid, CrawlRequest.team_id == team.uuid))
-    if not item or not item.sitemap_path:
+    if not item or item.status != CRAWL_STATUS_FINISHED:
         raise HTTPException(status_code=404, detail="Sitemap for this crawl request does not exist")
-    return {"nodes": [], "edges": []}
+    return _crawl_graph_from_results(item, db)
 
 
 @router.get("/crawl-requests/{crawl_request_uuid}/sitemap/markdown")
 def crawl_sitemap_markdown(crawl_request_uuid: UUID, team: Team = Depends(get_current_team), db: Session = Depends(get_db)) -> str:
     item = db.scalar(select(CrawlRequest).where(CrawlRequest.uuid == crawl_request_uuid, CrawlRequest.team_id == team.uuid))
-    if not item or not item.sitemap_path:
+    if not item or item.status != CRAWL_STATUS_FINISHED:
         raise HTTPException(status_code=404, detail="Sitemap for this crawl request does not exist")
-    return "# Sitemap\n"
+    return _crawl_markdown_from_results(item, db)
 
 
-@router.get("/crawl-requests/{crawl_request_uuid}/results/", response_model=list[CrawlResultOut])
-def list_crawl_results(crawl_request_uuid: UUID, team: Team = Depends(get_current_team), db: Session = Depends(get_db)) -> list[CrawlResultOut]:
+@router.get("/crawl-requests/{crawl_request_uuid}/results/")
+def list_crawl_results(
+    crawl_request_uuid: UUID,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=100),
+    team: Team = Depends(get_current_team),
+    db: Session = Depends(get_db),
+) -> dict:
     request_obj = db.scalar(select(CrawlRequest).where(CrawlRequest.uuid == crawl_request_uuid, CrawlRequest.team_id == team.uuid))
     if not request_obj:
         raise HTTPException(status_code=404, detail="Crawl request not found")
     rows = db.scalars(select(CrawlResult).where(CrawlResult.request_id == request_obj.uuid).order_by(CrawlResult.created_at.asc())).all()
-    return [
-        CrawlResultOut(
-            uuid=item.uuid,
-            url=item.url,
-            result=item.result_json,
-            created_at=item.created_at,
-            updated_at=item.updated_at,
-        )
-        for item in rows
-    ]
+    serialized = [_serialize_crawl_result(item).model_dump(mode="json") for item in rows]
+    return _paginate(serialized, page, page_size)
 
 
 @router.get("/crawl-requests/{crawl_request_uuid}/results/{result_uuid}/", response_model=CrawlResultOut)
@@ -475,17 +644,11 @@ def retrieve_crawl_result(crawl_request_uuid: UUID, result_uuid: UUID, team: Tea
     item = db.scalar(select(CrawlResult).where(CrawlResult.uuid == result_uuid, CrawlResult.request_id == request_obj.uuid))
     if not item:
         raise HTTPException(status_code=404, detail="Crawl result not found")
-    return CrawlResultOut(
-        uuid=item.uuid,
-        url=item.url,
-        result=item.result_json,
-        created_at=item.created_at,
-        updated_at=item.updated_at,
-    )
+    return _serialize_crawl_result(item)
 
 
 @router.post("/search/", response_model=SearchRequestOut, status_code=status.HTTP_201_CREATED)
-def create_search(payload: SearchRequestIn, team: Team = Depends(get_current_team), db: Session = Depends(get_db)) -> SearchRequestOut:
+def create_search(payload: SearchRequestIn, background_tasks: BackgroundTasks, team: Team = Depends(get_current_team), db: Session = Depends(get_db)) -> SearchRequestOut:
     remain, remain_daily, _, _, _, _ = _remaining_limits(db, team)
     _validate_concurrency(db, team, SearchRequest)
 
@@ -506,34 +669,24 @@ def create_search(payload: SearchRequestIn, team: Team = Depends(get_current_tea
     db.add(item)
     db.commit()
     db.refresh(item)
-    return SearchRequestOut(
-        uuid=item.uuid,
-        query=item.query,
-        search_options=item.search_options,
-        result_limit=item.result_limit,
-        duration=item.duration_seconds,
-        status=item.status,
-        result=item.result_json,
-        created_at=item.created_at,
-    )
+    background_tasks.add_task(schedule_search_request, item.uuid)
+    return _serialize_search_request(item)
 
 
-@router.get("/search/", response_model=list[SearchRequestOut])
-def list_search(team: Team = Depends(get_current_team), db: Session = Depends(get_db)) -> list[SearchRequestOut]:
-    rows = db.scalars(select(SearchRequest).where(SearchRequest.team_id == team.uuid).order_by(SearchRequest.created_at.desc())).all()
-    return [
-        SearchRequestOut(
-            uuid=item.uuid,
-            query=item.query,
-            search_options=item.search_options,
-            result_limit=item.result_limit,
-            duration=item.duration_seconds,
-            status=item.status,
-            result=item.result_json,
-            created_at=item.created_at,
-        )
-        for item in rows
-    ]
+@router.get("/search/")
+def list_search(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=10, ge=1, le=100),
+    status: str | None = Query(default=None),
+    team: Team = Depends(get_current_team),
+    db: Session = Depends(get_db),
+) -> dict:
+    query = select(SearchRequest).where(SearchRequest.team_id == team.uuid)
+    if status:
+        query = query.where(SearchRequest.status == status)
+    rows = db.scalars(query.order_by(SearchRequest.created_at.desc())).all()
+    serialized = [_serialize_search_request(item).model_dump(mode="json") for item in rows]
+    return _paginate(serialized, page, page_size)
 
 
 @router.get("/search/{search_uuid}/", response_model=SearchRequestOut)
@@ -541,16 +694,7 @@ def retrieve_search(search_uuid: UUID, team: Team = Depends(get_current_team), d
     item = db.scalar(select(SearchRequest).where(SearchRequest.uuid == search_uuid, SearchRequest.team_id == team.uuid))
     if not item:
         raise HTTPException(status_code=404, detail="Search request not found")
-    return SearchRequestOut(
-        uuid=item.uuid,
-        query=item.query,
-        search_options=item.search_options,
-        result_limit=item.result_limit,
-        duration=item.duration_seconds,
-        status=item.status,
-        result=item.result_json,
-        created_at=item.created_at,
-    )
+    return _serialize_search_request(item)
 
 
 @router.delete("/search/{search_uuid}/", status_code=status.HTTP_204_NO_CONTENT)
@@ -576,7 +720,7 @@ def search_status(search_uuid: UUID, prefetched: bool = False, team: Team = Depe
 
 
 @router.post("/sitemaps/", response_model=SitemapRequestOut, status_code=status.HTTP_201_CREATED)
-def create_sitemap(payload: SitemapRequestIn, team: Team = Depends(get_current_team), db: Session = Depends(get_db)) -> SitemapRequestOut:
+def create_sitemap(payload: SitemapRequestIn, background_tasks: BackgroundTasks, team: Team = Depends(get_current_team), db: Session = Depends(get_db)) -> SitemapRequestOut:
     remain, remain_daily, _, _, _, allowed_proxy_categories = _remaining_limits(db, team)
     _validate_concurrency(db, team, SitemapRequest)
 
@@ -598,34 +742,24 @@ def create_sitemap(payload: SitemapRequestIn, team: Team = Depends(get_current_t
     db.add(item)
     db.commit()
     db.refresh(item)
-    return SitemapRequestOut(
-        uuid=item.uuid,
-        url=item.url,
-        status=item.status,
-        options=item.options,
-        duration=item.duration_seconds,
-        result=item.result_json,
-        created_at=item.created_at,
-        updated_at=item.updated_at,
-    )
+    background_tasks.add_task(schedule_sitemap_request, item.uuid)
+    return _serialize_sitemap_request(item)
 
 
-@router.get("/sitemaps/", response_model=list[SitemapRequestOut])
-def list_sitemaps(team: Team = Depends(get_current_team), db: Session = Depends(get_db)) -> list[SitemapRequestOut]:
-    rows = db.scalars(select(SitemapRequest).where(SitemapRequest.team_id == team.uuid).order_by(SitemapRequest.created_at.desc())).all()
-    return [
-        SitemapRequestOut(
-            uuid=item.uuid,
-            url=item.url,
-            status=item.status,
-            options=item.options,
-            duration=item.duration_seconds,
-            result=item.result_json,
-            created_at=item.created_at,
-            updated_at=item.updated_at,
-        )
-        for item in rows
-    ]
+@router.get("/sitemaps/")
+def list_sitemaps(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=10, ge=1, le=100),
+    status: str | None = Query(default=None),
+    team: Team = Depends(get_current_team),
+    db: Session = Depends(get_db),
+) -> dict:
+    query = select(SitemapRequest).where(SitemapRequest.team_id == team.uuid)
+    if status:
+        query = query.where(SitemapRequest.status == status)
+    rows = db.scalars(query.order_by(SitemapRequest.created_at.desc())).all()
+    serialized = [_serialize_sitemap_request(item).model_dump(mode="json") for item in rows]
+    return _paginate(serialized, page, page_size)
 
 
 @router.get("/sitemaps/{sitemap_uuid}/", response_model=SitemapRequestOut)
@@ -633,16 +767,7 @@ def retrieve_sitemap(sitemap_uuid: UUID, team: Team = Depends(get_current_team),
     item = db.scalar(select(SitemapRequest).where(SitemapRequest.uuid == sitemap_uuid, SitemapRequest.team_id == team.uuid))
     if not item:
         raise HTTPException(status_code=404, detail="Sitemap request not found")
-    return SitemapRequestOut(
-        uuid=item.uuid,
-        url=item.url,
-        status=item.status,
-        options=item.options,
-        duration=item.duration_seconds,
-        result=item.result_json,
-        created_at=item.created_at,
-        updated_at=item.updated_at,
-    )
+    return _serialize_sitemap_request(item)
 
 
 @router.delete("/sitemaps/{sitemap_uuid}/", status_code=status.HTTP_204_NO_CONTENT)
@@ -672,7 +797,7 @@ def sitemap_graph(sitemap_uuid: UUID, team: Team = Depends(get_current_team), db
     item = db.scalar(select(SitemapRequest).where(SitemapRequest.uuid == sitemap_uuid, SitemapRequest.team_id == team.uuid))
     if not item or not item.result_json:
         raise HTTPException(status_code=404, detail="Sitemap for this request does not exist")
-    return {"nodes": [], "edges": []}
+    return _sitemap_graph_from_result(item)
 
 
 @router.get("/sitemaps/{sitemap_uuid}/markdown")
@@ -680,7 +805,7 @@ def sitemap_markdown(sitemap_uuid: UUID, team: Team = Depends(get_current_team),
     item = db.scalar(select(SitemapRequest).where(SitemapRequest.uuid == sitemap_uuid, SitemapRequest.team_id == team.uuid))
     if not item or not item.result_json:
         raise HTTPException(status_code=404, detail="Sitemap for this request does not exist")
-    return "# Sitemap\n"
+    return _sitemap_markdown_from_result(item)
 
 
 @router.post("/proxy-servers/", response_model=ProxyServerOut, status_code=status.HTTP_201_CREATED)
